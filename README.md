@@ -14,7 +14,7 @@
 | --- | --- |
 | 模型目录 | `GET https://tokenhub.tencentmaas.com/v1/models`，只把「在线且带 `context_length` + `max_output_tokens`」的条目当作对话模型接入选择器；图像/视频/3D/语音/向量模型保留在列表里但不参与对话 |
 | 免费体验标注 | 没有腾讯云凭据时按官方规则标注（语言与多模态理解模型各 100 万 Tokens、1 年有效）；配置腾讯云凭据后显示 `DescribeModelList.FreeTrialInfo` 的精确数值 |
-| 账号免费额度 | `DescribeModelEndpointList` → `ChargeDetail.FreeQuota`（TotalQuota / UsedQuota / ExpireTime），显示剩余量、百分比与到期时间；已过期或耗尽的标为不可用 |
+| 免费额度实测 | 对每个在线对话模型发一次 1-token 最小请求（约 14 tokens/模型）：200 = 实测可用，402/401008 = 免费额度已耗尽，402/401007 = 未开通。API 自动领取的账号没有余量接口，实测状态是唯一可靠的逐模型判定；控制台激活过「在线推理」服务的账号额外显示 ChargeDetail 真实余量 |
 | 连通性测试 | 设置页选一个在线对话模型，通过 `ctx.llm.stream` 真实发一条「请只回复两个字母：OK」，返回耗时与 token 用量 |
 | Agent 工具 | `tokenhub_list_models`：在会话里按 `all / chat / free-trial / free-available` 筛选并查询 |
 | 额度耗尽自动降级 | 当前模型免费额度耗尽（402 / 免费额度已用尽）且该条回复尚未输出任何内容时，自动切换备用模型继续并在回复开头注明；同品牌优先或任意有额度模型两种模式可选，切换后自动刷新额度。默认开启「同品牌优先」，设置页可改或关闭 |
@@ -59,7 +59,7 @@ dsh plugin --profile desktop add <本目录路径>
 | `/plugins/dsh-connect-tokenhub/api/status` | GET | 状态、目录、额度总览 |
 | `/api/key`、`/api/key/delete` | POST | 保存 / 清除 `TOKENHUB_API_KEY` |
 | `/api/cloud`、`/api/cloud/delete` | POST | 保存 / 清除腾讯云凭据（可选带 `region`） |
-| `/api/refresh`、`/api/quota/refresh` | POST | 重新拉取模型目录 / 免费额度 |
+| `/api/refresh`、`/api/quota/refresh`、`/api/probe` | POST | 重新拉取模型目录 / 免费额度 / 实测全部对话模型（约 14 tokens/模型） |
 | `/api/test` | POST | 真实发一条测试对话（`{ "model": "hy4-flash" }`） |
 
 所有路由带 `Cache-Control: no-store`，并只接受本机同源请求（Host/Origin 校验，

@@ -17,6 +17,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai';
 import z from '@deepseek-ai/schemastery';
 import { buildCatalogView, filterModels, pickFailoverCandidate } from './src/catalog.js';
 import { failoverHintText, withQuotaFailover } from './src/failover.js';
+import { probeModels, summarizeProbes } from './src/probe.js';
 import {
   describeTencentError,
   fetchAllModelEndpoints,
@@ -308,6 +309,9 @@ export function apply(ctx, config) {
     },
     lastFailover: null,
   };
+  /** 实测探针结果：modelId → {verdict, code, status, atMs}。 */
+  const probeState = { atMs: null, results: new Map(), running: false };
+  let inflightProbe = null;
   const currentFailoverMode = () => {
     const mode = unwrapConfig(config?.autoFailover, 'same-brand');
     return FAILOVER_MODES.includes(mode) ? mode : 'same-brand';
@@ -429,8 +433,43 @@ export function apply(ctx, config) {
       models: state.catalog.models,
       trials: state.cloud.trials,
       endpoints: state.cloud.endpoints,
+      probes: probeState.results.size > 0 ? probeState.results : null,
       cloudQueried,
     });
+  }
+
+  async function runProbe() {
+    if (inflightProbe !== null) return inflightProbe;
+    const key = normalizeSecret(await resolveCredential(CREDENTIAL_REFS.apiKey));
+    if (key === '') return null;
+    const ids = state.catalog.models
+      .filter((m) => m.status === 'online' && m.chat === true)
+      .map((m) => m.id);
+    if (ids.length === 0) return null;
+    probeState.running = true;
+    inflightProbe = probeModels({
+      apiKey: key,
+      baseURL: state.catalog.baseURL,
+      modelIds: ids,
+      signal: lifecycle.signal,
+    }).then((results) => {
+      if (lifecycle.signal.aborted) return null;
+      for (const [id, result] of results) probeState.results.set(id, result);
+      // 目录里已消失的模型顺带清掉，避免陈旧行。
+      const alive = new Set(ids);
+      for (const id of [...probeState.results.keys()]) {
+        if (!alive.has(id)) probeState.results.delete(id);
+      }
+      probeState.atMs = Date.now();
+      return null;
+    }).catch((error) => {
+      ctx.logger?.warn?.(`dsh-connect-tokenhub: probe failed: ${errorText(error)}`);
+      return null;
+    }).finally(() => {
+      probeState.running = false;
+      inflightProbe = null;
+    });
+    return inflightProbe;
   }
 
   async function buildStatus() {
@@ -480,6 +519,11 @@ export function apply(ctx, config) {
       failover: {
         mode: currentFailoverMode(),
         lastSwitch: state.lastFailover,
+      },
+      probe: {
+        atMs: probeState.atMs,
+        running: probeState.running,
+        summary: summarizeProbes(probeState.results),
       },
     };
   }
@@ -619,6 +663,15 @@ export function apply(ctx, config) {
       sendJson(res, 200, await buildStatus());
     });
 
+    route('POST', '/probe', async (_req, res) => {
+      if (probeState.running) {
+        await inflightProbe;
+      } else {
+        await runProbe();
+      }
+      sendJson(res, 200, await buildStatus());
+    });
+
     route('POST', '/test', async (req, res) => {
       const body = await readJsonBody(req);
       const modelId = typeof body.model === 'string' ? body.model.trim() : '';
@@ -725,6 +778,12 @@ export function apply(ctx, config) {
     }
   });
 
-  // 启动时若已有 API Key 就先拉一次目录（凭据库是持久化的）。
-  void refreshCatalog();
+  // 启动时若已有 API Key 就先拉一次目录（凭据库是持久化的）；
+  // 配了腾讯云凭据时一并恢复额度数据——插件重启会清空内存态，不拉的话设置页全空。
+  void (async () => {
+    await refreshCatalog();
+    const sid = normalizeSecret(await resolveCredential(CREDENTIAL_REFS.secretId));
+    const skey = normalizeSecret(await resolveCredential(CREDENTIAL_REFS.secretKey));
+    if (sid !== '' && skey !== '') await refreshQuota().catch(() => {});
+  })();
 }

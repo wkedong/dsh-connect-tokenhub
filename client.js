@@ -167,17 +167,23 @@ window.__ModuleLoader__.load({
           ? h(Badge, { tone: 'neutral' }, '无免费体验')
           : h(Badge, { tone: trial.source === 'official-rule' ? 'info' : 'ok' },
             `免费 ${formatNumber(trial.capacitySize)} ${trial.unit ?? ''}${trial.validityDays ? ` · ${trial.validityDays} 天` : ''}${trial.source === 'official-rule' ? '（官方规则）' : ''}`);
+        // 实测状态优先：这是对当前 Key 真实可用的判定；接入点余量只在控制台激活过服务时才有。
+        const probeTone = { ok: 'ok', exhausted: 'bad', 'not-enabled': 'warn', error: 'warn' };
+        const probeLabel = { ok: '实测可用', exhausted: '免费额度已耗尽', 'not-enabled': '未开通（无免费包且未开后付费）', error: `探测失败${m.probe?.code ? `（${m.probe.code}）` : ''}` };
+        const probeText = m.probe
+          ? h(Badge, { tone: probeTone[m.probe.verdict] ?? 'neutral' }, probeLabel[m.probe.verdict] ?? m.probe.verdict)
+          : h('span', { style: { fontSize: 12, opacity: 0.5 } }, '未实测');
         const quotaText = quota
           ? h(Badge, { tone: quota.available ? 'ok' : 'bad' },
             `余量 ${formatNumber(quota.remaining)} / ${formatNumber(quota.total)}${quota.expired ? ' · 已到期' : ''}`)
-          : h('span', { style: { fontSize: 12, opacity: 0.5 } }, status?.cloud?.ready ? '未领取 / 未开通' : '未配置腾讯云凭据');
+          : null;
         return h('tr', { key: m.id },
           h('td', { style: cell }, h('div', { style: { fontWeight: 600 } }, m.name), h('div', { style: { fontSize: 11, opacity: 0.6 } }, m.id)),
           h('td', { style: cell }, m.chat ? h(Badge, { tone: 'info' }, '对话') : h(Badge, { tone: 'neutral' }, '其他')),
           h('td', { style: cell }, formatNumber(m.contextLength)),
           h('td', { style: cell }, formatNumber(m.maxOutputTokens)),
           h('td', { style: cell }, trialText),
-          h('td', { style: cell }, quotaText),
+          h('td', { style: cell }, h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' } }, probeText, quotaText)),
           h('td', { style: cell }, m.chat
             ? h(Button, {
               onClick: () => { setTestModel(m.id); setTestResult(null); },
@@ -293,7 +299,7 @@ window.__ModuleLoader__.load({
         h('section', null,
           h('h3', { style: { margin: '0 0 10px', fontSize: 15 } }, '模型与免费额度'),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
-            [['all', `全部在线 ${counts.online ?? 0}`], ['chat', `对话模型 ${counts.chatOnline ?? 0}`], ['free-trial', `有免费体验 ${counts.freeTrialOnline ?? 0}`], ['free-available', `账号额度可用 ${counts.freeQuotaAvailable ?? 0}`]].map(([key, label]) =>
+            [['all', `全部在线 ${counts.online ?? 0}`], ['chat', `对话模型 ${counts.chatOnline ?? 0}`], ['free-trial', `有免费体验 ${counts.freeTrialOnline ?? 0}`], ['free-available', `实测可用 ${counts.usableChat ?? 0}`]].map(([key, label]) =>
               h(Button, { key, onClick: () => setFilter(key) }, filter === key ? `● ${label}` : label)),
             h('input', {
               value: query,
@@ -310,7 +316,7 @@ window.__ModuleLoader__.load({
                 h('th', { style: head }, '上下文'),
                 h('th', { style: head }, '最大输出'),
                 h('th', { style: head }, '免费体验'),
-                h('th', { style: head }, '账号免费额度'),
+                h('th', { style: head }, '实测状态 / 账号余量'),
                 h('th', { style: head }, '测试'))),
               h('tbody', null,
                 visible.length === 0
@@ -318,7 +324,19 @@ window.__ModuleLoader__.load({
                     status?.apiKey?.configured ? '没有匹配的在线模型' : '请先保存 TokenHub API Key'))
                   : visible.map(testRow)))),
           h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: 6 } },
-            '免费体验列的「官方规则」表示来自官方文档的通用规则（语言/多模态理解模型各 100 万 Tokens、1 年），不代表当前账号剩余；账号免费额度列只有配置腾讯云凭据后才有真实余量。'),
+            '免费体验列的「官方规则」表示来自官方文档的通用规则（语言/多模态理解模型各 100 万 Tokens、1 年），不代表当前账号剩余。实测状态来自对每个对话模型的一次 1-token 最小请求（每个模型消耗约 14 tokens）：「实测可用」= 免费额度有剩余或可自动领取；「已耗尽」= 402/401008。接入点余量（余量 X / Y）只在控制台「在线推理」激活过该模型服务后才有数据。'),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' } },
+            h(Button, {
+              disabled: busy !== '' || !status?.apiKey?.configured || status?.probe?.running === true,
+              onClick: () => act('实测全部对话模型…', '/probe'),
+            }, status?.probe?.running ? '实测中…' : '实测全部对话模型'),
+            h('span', { style: { fontSize: 12, opacity: 0.7 } },
+              status?.probe?.atMs
+                ? `上次实测 ${formatTime(status.probe.atMs)}：可用 ${status.probe.summary?.ok ?? 0} · 已耗尽 ${status.probe.summary?.exhausted ?? 0} · 未开通 ${status.probe.summary?.['not-enabled'] ?? 0} · 失败 ${status.probe.summary?.error ?? 0}`
+                : '尚未实测（实测结果用于免费额度显示与自动降级选型）'),
+            status?.probe?.summary
+              ? h('span', { style: { fontSize: 12, opacity: 0.55 } }, `共 ${status.probe.summary.total} 个对话模型`)
+              : null),
         ),
 
         h('section', null,

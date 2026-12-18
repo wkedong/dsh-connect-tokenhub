@@ -57,10 +57,11 @@ function pickEndpointForView(endpoint) {
  * @param {ReturnType<import('./tokenhub-api.js').normalizeModel>[]} [input.models] `/v1/models` 归一化结果
  * @param {import('./tencent-cloud.js').normalizeTrialModel[]} [input.trials] DescribeModelList 归一化结果（未查询时省略）
  * @param {import('./tencent-cloud.js').normalizeEndpoint[]} [input.endpoints] DescribeModelEndpointList 归一化结果（未查询时省略）
+ * @param {Map<string, {verdict: string, code?: string, status?: number, atMs: number}>} [input.probes] 实测探针结果
  * @param {number} [input.now] 用于判断免费额度是否过期
  * @param {boolean} [input.cloudQueried] 是否已经成功拿到过腾讯云数据（即使结果为空数组）
  */
-export function buildCatalogView({ models = [], trials = [], endpoints = [], now = Date.now(), cloudQueried = false } = {}) {
+export function buildCatalogView({ models = [], trials = [], endpoints = [], probes = null, now = Date.now(), cloudQueried = false } = {}) {
   const rows = [];
   for (const model of models) {
     const trialMatch = trials.find((t) => trialMatches(model, t)) ?? null;
@@ -86,6 +87,10 @@ export function buildCatalogView({ models = [], trials = [], endpoints = [], now
       };
     }
     const freeQuota = endpoint?.freeQuota ?? null;
+    const probe = probes instanceof Map ? (probes.get(model.id) ?? null) : null;
+    const freeQuotaAvailable = freeQuota !== null && freeQuota.available === true;
+    // usable = 这个模型现在能不能实际对话：接入点额度可用，或探针 200。
+    const usable = freeQuotaAvailable || probe?.verdict === 'ok';
     rows.push({
       id: model.id,
       name: model.name,
@@ -97,7 +102,9 @@ export function buildCatalogView({ models = [], trials = [], endpoints = [], now
       trial,
       hasFreeTrial: trial !== null && (trial.capacitySize ?? 0) > 0,
       endpoint: pickEndpointForView(endpoint),
-      freeQuotaAvailable: freeQuota !== null && freeQuota.available === true,
+      freeQuotaAvailable,
+      usable,
+      probe: probe === null ? null : { verdict: probe.verdict, code: probe.code ?? '', status: probe.status ?? 0, atMs: probe.atMs },
       modelType: trialMatch?.modelType || null,
     });
   }
@@ -109,6 +116,9 @@ export function buildCatalogView({ models = [], trials = [], endpoints = [], now
     otherOnline: online.filter((r) => !r.chat).length,
     freeTrialOnline: online.filter((r) => r.hasFreeTrial).length,
     freeQuotaAvailable: online.filter((r) => r.freeQuotaAvailable).length,
+    probeOk: online.filter((r) => r.chat && r.probe?.verdict === 'ok').length,
+    probeExhausted: online.filter((r) => r.chat && r.probe?.verdict === 'exhausted').length,
+    usableChat: online.filter((r) => r.chat && r.usable).length,
   };
   return { models: rows, counts, cloudQueried, freeRule: TOKENHUB_FREE_RULE };
 }
@@ -156,9 +166,9 @@ function quotaRatioOf(row) {
  *
  * 规则：
  *   - 候选必须是「在线 + 对话模型 + 不在排除表 + 不是当前模型」；
- *   - 有账号额度数据时只从「额度可用」的行里选；没有数据时退回全部在线对话模型（盲切）；
+ *   - usable（接入点额度可用或探针 200）的行优先；全部不可用时退回全部在线对话模型；
  *   - same-brand 模式优先同品牌；同品牌池为空时回退到全域池（比中断强）；
- *   - 排序：账号额度可用的优先，余量比例高者优先，同分按 id 稳定排序。
+ *   - 排序：usable 优先，账号余量比例高者优先，探针 200 次之，同分按 id 稳定排序。
  */
 export function pickFailoverCandidate(rows, { fromId, mode = 'same-brand', exclude = [] } = {}) {
   const skip = new Set(Array.isArray(exclude) ? exclude : [exclude].filter(Boolean));
@@ -169,18 +179,20 @@ export function pickFailoverCandidate(rows, { fromId, mode = 'same-brand', exclu
   if (candidates.length === 0) return null;
   const brand = brandOf(fromId);
   const sameBrand = (r) => brandOf(r.id) === brand;
-  const withQuota = candidates.filter((r) => r.freeQuotaAvailable === true);
+  const usable = candidates.filter((r) => r.usable === true);
   const pools = [];
-  if (withQuota.length > 0) {
-    const sameBrandWithQuota = withQuota.filter(sameBrand);
-    if (mode === 'same-brand' && sameBrandWithQuota.length > 0) pools.push(sameBrandWithQuota);
-    pools.push(withQuota);
+  if (usable.length > 0) {
+    const sameBrandUsable = usable.filter(sameBrand);
+    if (mode === 'same-brand' && sameBrandUsable.length > 0) pools.push(sameBrandUsable);
+    pools.push(usable);
   }
   const sameBrandAll = candidates.filter(sameBrand);
   if (mode === 'same-brand' && sameBrandAll.length > 0) pools.push(sameBrandAll);
   pools.push(candidates);
   const pool = pools[0] ?? null;
   if (pool === null || pool.length === 0) return null;
-  const score = (r) => (r.freeQuotaAvailable === true ? 1000 : 0) + Math.max(0, quotaRatioOf(r)) * 100;
+  const score = (r) => (r.usable === true ? 1000 : 0)
+    + (r.freeQuotaAvailable === true ? 500 : 0)
+    + Math.max(0, quotaRatioOf(r)) * 100;
   return [...pool].sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id))[0];
 }
