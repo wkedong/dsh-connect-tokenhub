@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Connect TokenHub",
+    "description": "Connect Tencent Cloud TokenHub to DSH: the model catalog comes from /v1/models and feeds the model picker, free-trial rules are labeled per the official policy, and optional Tencent Cloud credentials unlock real per-account free-quota balances. Includes a connectivity test and the tokenhub_list_models tool.",
+    "detail": "docs/DETAIL.md"
+  }
+}

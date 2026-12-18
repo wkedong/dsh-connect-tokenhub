@@ -1,0 +1,138 @@
+/**
+ * 把三份只读数据合到每个模型上：
+ *   1. TokenHub `/v1/models` 的模型条目（id、名称、状态、上下文、最大输出、是否对话模型）；
+ *   2. 腾讯云 DescribeModelList 的 FreeTrialInfo（平台免费体验规则）；
+ *   3. 腾讯云 DescribeModelEndpointList 的 ChargeDetail.FreeQuota（当前账号真实余量）。
+ *
+ * 第 2、3 份来自可选的腾讯云 API 凭据。没有它们时，对话模型仍按官方文档的
+ * 通用规则标注「新人免费体验 100 万 Tokens」，但不会谎称这是账号的剩余额度。
+ */
+import { TOKENHUB_FREE_RULE } from './tokenhub-api.js';
+
+function includesId(list, id) {
+  return Array.isArray(list) && list.includes(id);
+}
+
+function trialMatches(model, trial) {
+  return trial.id === model.id || includesId(trial.extraIds, model.id);
+}
+
+function endpointMatches(model, endpoint) {
+  return endpoint.modelId === model.id || includesId(endpoint.extraIds, model.id);
+}
+
+function pickEndpoint(model, endpoints) {
+  const candidates = endpoints.filter((e) => endpointMatches(model, e));
+  if (candidates.length === 0) return null;
+  const score = (e) => {
+    let s = 0;
+    if (e.freeQuota?.available === true) s += 100;
+    if (e.endpointId === e.modelId || e.endpointName === e.modelId) s += 10; // 平台默认服务
+    if (e.endpointId === model.id) s += 5;
+    if (e.status === 'ACTIVE') s += 1;
+    return s;
+  };
+  return [...candidates].sort((a, b) => score(b) - score(a))[0] ?? null;
+}
+
+function pickEndpointForView(endpoint) {
+  if (endpoint === null) return null;
+  return {
+    endpointId: endpoint.endpointId,
+    endpointName: endpoint.endpointName,
+    status: endpoint.status,
+    modelStatus: endpoint.modelStatus,
+    chargeType: endpoint.chargeType,
+    chargeUnit: endpoint.chargeUnit,
+    paymentEnabled: endpoint.paymentEnabled,
+    stopReason: endpoint.stopReason,
+    offlineAt: endpoint.offlineAt,
+    discontinuedAt: endpoint.discontinuedAt,
+    freeQuota: endpoint.freeQuota,
+  };
+}
+
+/**
+ * @param {object} input
+ * @param {ReturnType<import('./tokenhub-api.js').normalizeModel>[]} [input.models] `/v1/models` 归一化结果
+ * @param {import('./tencent-cloud.js').normalizeTrialModel[]} [input.trials] DescribeModelList 归一化结果（未查询时省略）
+ * @param {import('./tencent-cloud.js').normalizeEndpoint[]} [input.endpoints] DescribeModelEndpointList 归一化结果（未查询时省略）
+ * @param {number} [input.now] 用于判断免费额度是否过期
+ * @param {boolean} [input.cloudQueried] 是否已经成功拿到过腾讯云数据（即使结果为空数组）
+ */
+export function buildCatalogView({ models = [], trials = [], endpoints = [], now = Date.now(), cloudQueried = false } = {}) {
+  const rows = [];
+  for (const model of models) {
+    const trialMatch = trials.find((t) => trialMatches(model, t)) ?? null;
+    const endpoint = pickEndpoint(model, endpoints);
+    let trial = null;
+    if (trialMatch?.freeTrial != null) {
+      trial = {
+        capacitySize: trialMatch.freeTrial.capacitySize,
+        unit: trialMatch.freeTrial.unit,
+        validityDays: trialMatch.freeTrial.validityDays,
+        source: 'cloud',
+        modelType: trialMatch.modelType || null,
+      };
+    } else if (trialMatch === null && model.chat) {
+      // 平台规则：语言模型与多模态理解模型都有新人免费体验。没有腾讯云凭据时
+      // 这是唯一的免费信息来源，明确标成 official-rule，不当成账号余额。
+      trial = {
+        capacitySize: TOKENHUB_FREE_RULE.tokens,
+        unit: 'token',
+        validityDays: TOKENHUB_FREE_RULE.validityDays,
+        source: 'official-rule',
+        modelType: null,
+      };
+    }
+    const freeQuota = endpoint?.freeQuota ?? null;
+    rows.push({
+      id: model.id,
+      name: model.name,
+      status: model.status,
+      chat: model.chat,
+      created: model.created,
+      contextLength: model.contextLength,
+      maxOutputTokens: model.maxOutputTokens,
+      trial,
+      hasFreeTrial: trial !== null && (trial.capacitySize ?? 0) > 0,
+      endpoint: pickEndpointForView(endpoint),
+      freeQuotaAvailable: freeQuota !== null && freeQuota.available === true,
+      modelType: trialMatch?.modelType || null,
+    });
+  }
+  const online = rows.filter((r) => r.status === 'online');
+  const counts = {
+    total: rows.length,
+    online: online.length,
+    chatOnline: online.filter((r) => r.chat).length,
+    otherOnline: online.filter((r) => !r.chat).length,
+    freeTrialOnline: online.filter((r) => r.hasFreeTrial).length,
+    freeQuotaAvailable: online.filter((r) => r.freeQuotaAvailable).length,
+  };
+  return { models: rows, counts, cloudQueried, freeRule: TOKENHUB_FREE_RULE };
+}
+
+/**
+ * 给 agent 工具用的筛选（纯函数）。
+ * filter:
+ *   - 'all'            全部在线模型
+ *   - 'chat'           在线对话模型
+ *   - 'free-trial'     在线且有免费体验规则的模型
+ *   - 'free-available' 在线且当前账号免费额度仍有剩余（需要腾讯云数据）
+ */
+export function filterModels(rows, { filter = 'all', query = '', limit = 50 } = {}) {
+  const q = String(query ?? '').trim().toLowerCase();
+  const max = Math.min(200, Math.max(1, Math.floor(Number(limit) || 50)));
+  const matchFilter = (r) => {
+    if (r.status !== 'online') return false;
+    switch (filter) {
+      case 'chat': return r.chat === true;
+      case 'free-trial': return r.hasFreeTrial === true;
+      case 'free-available': return r.freeQuotaAvailable === true;
+      default: return true;
+    }
+  };
+  const matched = rows.filter((r) => matchFilter(r) && (q === '' || r.id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
+  return { total: matched.length, models: matched.slice(0, max) };
+}

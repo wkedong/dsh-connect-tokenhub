@@ -1,0 +1,70 @@
+{
+  "name": "dsh-connect-tokenhub",
+  "displayName": "DSH Connect TokenHub",
+  "description": "把腾讯云 TokenHub 接入 DeepSeek Harness：模型目录来自 /v1/models 并接入模型选择器，标注官方免费体验规则，配置腾讯云 SecretId/SecretKey 后可读取当前账号的真实免费额度余量，并提供连通性测试与 tokenhub_list_models 查询工具。",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "tokenhub",
+    "tencent-cloud",
+    "model-provider",
+    "free-quota"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "main": "index.js",
+  "author": "王克东 (wkedong)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wkedong/dsh-connect-tokenhub.git"
+  },
+  "homepage": "https://github.com/wkedong/dsh-connect-tokenhub#readme",
+  "bugs": {
+    "url": "https://github.com/wkedong/dsh-connect-tokenhub/issues"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm-pi-ai": ">=0.3.0-rc.1 <0.4.0-0",
+    "@earendil-works/pi-ai": ">=1.9.0 <2.0.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "test",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

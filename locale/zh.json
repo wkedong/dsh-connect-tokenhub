@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Connect TokenHub",
+    "description": "把腾讯云 TokenHub 接入 DSH：模型目录来自 /v1/models 并接入模型选择器，标注官方免费体验规则；配置腾讯云 SecretId/SecretKey 后可读取当前账号的真实免费额度余量，并提供连通性测试与 tokenhub_list_models 查询工具。",
+    "detail": "docs/DETAIL.md"
+  }
+}

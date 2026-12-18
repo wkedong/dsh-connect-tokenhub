@@ -1,0 +1,4 @@
+# 注册 TokenHub 提供方。不改宿主的默认模型，凭据保存在 DSH 凭据库。
+- insert:
+    - id: dsh-connect-tokenhub
+      name: dsh-connect-tokenhub
