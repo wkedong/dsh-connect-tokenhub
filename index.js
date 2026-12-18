@@ -14,7 +14,9 @@ import { createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm';
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai';
-import { buildCatalogView, filterModels } from './src/catalog.js';
+import z from '@deepseek-ai/schemastery';
+import { buildCatalogView, filterModels, pickFailoverCandidate } from './src/catalog.js';
+import { failoverHintText, withQuotaFailover } from './src/failover.js';
 import {
   describeTencentError,
   fetchAllModelEndpoints,
@@ -61,6 +63,27 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 兼容 volatile 与普通两种 Config 字段形态。 */
+function unwrapConfig(value, fallback) {
+  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+    try {
+      const v = value.get();
+      return v === undefined ? fallback : v;
+    } catch {
+      return fallback;
+    }
+  }
+  return value === undefined ? fallback : value;
+}
+
+export const FAILOVER_MODES = Object.freeze(['off', 'same-brand', 'any-free']);
+
+export const Config = z.object({
+  autoFailover: z.union([z.const('off'), z.const('same-brand'), z.const('any-free')]).volatile()
+    .default('same-brand')
+    .description('免费额度耗尽时的自动降级：off = 直接报错；same-brand（默认）= 优先切换同品牌且账号免费额度仍有剩余的在线模型；any-free = 任意有额度的在线模型。仅在该条回复尚未输出任何内容时触发，切换会在回复开头注明。改动立即生效。'),
+});
+
 function normalizeSecret(input) {
   if (typeof input !== 'string') return '';
   // API Key / SecretId / SecretKey 都不应带空白；只修掉复制时常见的首尾空白。
@@ -70,6 +93,26 @@ function normalizeSecret(input) {
 class TokenHubAdapter extends PiAiAdapter {
   providerInfo(provider) {
     return { id: provider, name: PROVIDER_NAME };
+  }
+
+  /** 由 apply 注入 failover 钩子；未注入时行为与基类一致。 */
+  setFailoverHooks(hooks) {
+    this.failoverHooks = hooks;
+  }
+
+  stream(options) {
+    const hooks = this.failoverHooks;
+    if (hooks === undefined || hooks.mode() === 'off') return super.stream(options);
+    return withQuotaFailover(
+      (modelId) => super.stream({ ...options, model: modelId }),
+      {
+        initialModel: options.model,
+        pick: hooks.pick,
+        hint: (toId) => failoverHintText(options.model, toId),
+        maxFailovers: 1,
+        onSwitch: hooks.onSwitch,
+      },
+    );
   }
 }
 
@@ -248,7 +291,7 @@ function buildToolText(value) {
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
-export function apply(ctx) {
+export function apply(ctx, config) {
   const lifecycle = new AbortController();
   ctx.effect(() => () => lifecycle.abort());
 
@@ -263,6 +306,11 @@ export function apply(ctx) {
       endpointsError: null,
       region: TC_DEFAULT_REGION,
     },
+    lastFailover: null,
+  };
+  const currentFailoverMode = () => {
+    const mode = unwrapConfig(config?.autoFailover, 'same-brand');
+    return FAILOVER_MODES.includes(mode) ? mode : 'same-brand';
   };
   let profiles = new Map([[PROVIDER, buildProfile([], state.catalog.baseURL)]]);
   let publishedKey = '';
@@ -375,6 +423,16 @@ export function apply(ctx) {
     state.cloud.endpointsError = null;
   }
 
+  function currentView() {
+    const cloudQueried = state.cloud.trialsFetchedAt !== null || state.cloud.endpointsFetchedAt !== null;
+    return buildCatalogView({
+      models: state.catalog.models,
+      trials: state.cloud.trials,
+      endpoints: state.cloud.endpoints,
+      cloudQueried,
+    });
+  }
+
   async function buildStatus() {
     const [apiKey, secretId, secretKey, regionRaw] = await Promise.all([
       describeCredential(CREDENTIAL_REFS.apiKey),
@@ -382,13 +440,7 @@ export function apply(ctx) {
       describeCredential(CREDENTIAL_REFS.secretKey),
       resolveCredential(CREDENTIAL_REFS.region),
     ]);
-    const cloudQueried = state.cloud.trialsFetchedAt !== null || state.cloud.endpointsFetchedAt !== null;
-    const view = buildCatalogView({
-      models: state.catalog.models,
-      trials: state.cloud.trials,
-      endpoints: state.cloud.endpoints,
-      cloudQueried,
-    });
+    const view = currentView();
     let runtime = { registered: false, advertisedModels: 0 };
     try {
       const providers = ctx.llm.listProviders().filter((p) => p.id === PROVIDER);
@@ -425,6 +477,10 @@ export function apply(ctx) {
       cloudQueried: view.cloudQueried,
       freeRule: TOKENHUB_FREE_RULE,
       runtime,
+      failover: {
+        mode: currentFailoverMode(),
+        lastSwitch: state.lastFailover,
+      },
     };
   }
 
@@ -442,6 +498,19 @@ export function apply(ctx) {
     profiles: () => profiles,
     auth: INERT_AUTH,
     resolveApiKey: resolveApiKeyForPi,
+  });
+  adapter.setFailoverHooks({
+    mode: currentFailoverMode,
+    pick: (fromId, exclude) => pickFailoverCandidate(currentView().models, {
+      fromId,
+      mode: currentFailoverMode(),
+      exclude,
+    }),
+    onSwitch: (fromId, toId) => {
+      state.lastFailover = { from: fromId, to: toId, atMs: Date.now() };
+      ctx.logger?.warn?.(`dsh-connect-tokenhub: free quota exhausted on "${fromId}", failed over to "${toId}"`);
+      void refreshQuota().catch(() => {});
+    },
   });
   const releaseAdapter = ctx.llm.registerAdapter([PROVIDER], adapter);
   ctx.effect(() => () => {
@@ -472,6 +541,20 @@ export function apply(ctx) {
     };
 
     route('GET', '/status', async (_req, res) => {
+      sendJson(res, 200, await buildStatus());
+    });
+
+    route('POST', '/config', async (req, res) => {
+      const body = await readJsonBody(req);
+      if (!FAILOVER_MODES.includes(body.autoFailover)) {
+        return sendJson(res, 400, { ok: false, error: `autoFailover 取值必须是 ${FAILOVER_MODES.join(' / ')}` });
+      }
+      const entry = ctx.fiber?.entry;
+      const editor = ctx.get('configEditor');
+      if (entry === undefined || editor === undefined) {
+        return sendJson(res, 500, { ok: false, error: '当前部署无法保存插件配置（缺少 configEditor）' });
+      }
+      await editor.edit(entry, (current) => ({ ...current, autoFailover: body.autoFailover }));
       sendJson(res, 200, await buildStatus());
     });
 

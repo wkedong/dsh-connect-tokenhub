@@ -136,3 +136,51 @@ export function filterModels(rows, { filter = 'all', query = '', limit = 50 } = 
   const matched = rows.filter((r) => matchFilter(r) && (q === '' || r.id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
   return { total: matched.length, models: matched.slice(0, max) };
 }
+
+/** 模型 id 的品牌词，hy 系与 hunyuan 系归并为一个品牌，供同品牌降级用。 */
+export function brandOf(modelId) {
+  const head = String(modelId ?? '').toLowerCase().split(/[-_.\s/]/u)[0] ?? '';
+  if (head === 'hunyuan' || head === 'hy' || /^hy\d/u.test(head)) return 'hunyuan';
+  return head;
+}
+
+/** 该行的免费额度余量比例（0–1），无账号数据时为 -1。 */
+function quotaRatioOf(row) {
+  const quota = row?.endpoint?.freeQuota;
+  if (quota === null || quota === undefined || quota.total === null || quota.total === undefined || !(quota.total > 0)) return -1;
+  return Math.max(0, Math.min(1, (quota.remaining ?? 0) / quota.total));
+}
+
+/**
+ * 为额度耗尽的模型挑备选（failover 选型，纯函数）。
+ *
+ * 规则：
+ *   - 候选必须是「在线 + 对话模型 + 不在排除表 + 不是当前模型」；
+ *   - 有账号额度数据时只从「额度可用」的行里选；没有数据时退回全部在线对话模型（盲切）；
+ *   - same-brand 模式优先同品牌；同品牌池为空时回退到全域池（比中断强）；
+ *   - 排序：账号额度可用的优先，余量比例高者优先，同分按 id 稳定排序。
+ */
+export function pickFailoverCandidate(rows, { fromId, mode = 'same-brand', exclude = [] } = {}) {
+  const skip = new Set(Array.isArray(exclude) ? exclude : [exclude].filter(Boolean));
+  const candidates = (rows ?? []).filter((r) => r.status === 'online'
+    && r.chat === true
+    && r.id !== fromId
+    && !skip.has(r.id));
+  if (candidates.length === 0) return null;
+  const brand = brandOf(fromId);
+  const sameBrand = (r) => brandOf(r.id) === brand;
+  const withQuota = candidates.filter((r) => r.freeQuotaAvailable === true);
+  const pools = [];
+  if (withQuota.length > 0) {
+    const sameBrandWithQuota = withQuota.filter(sameBrand);
+    if (mode === 'same-brand' && sameBrandWithQuota.length > 0) pools.push(sameBrandWithQuota);
+    pools.push(withQuota);
+  }
+  const sameBrandAll = candidates.filter(sameBrand);
+  if (mode === 'same-brand' && sameBrandAll.length > 0) pools.push(sameBrandAll);
+  pools.push(candidates);
+  const pool = pools[0] ?? null;
+  if (pool === null || pool.length === 0) return null;
+  const score = (r) => (r.freeQuotaAvailable === true ? 1000 : 0) + Math.max(0, quotaRatioOf(r)) * 100;
+  return [...pool].sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id))[0];
+}

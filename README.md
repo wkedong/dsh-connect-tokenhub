@@ -17,6 +17,7 @@
 | 账号免费额度 | `DescribeModelEndpointList` → `ChargeDetail.FreeQuota`（TotalQuota / UsedQuota / ExpireTime），显示剩余量、百分比与到期时间；已过期或耗尽的标为不可用 |
 | 连通性测试 | 设置页选一个在线对话模型，通过 `ctx.llm.stream` 真实发一条「请只回复两个字母：OK」，返回耗时与 token 用量 |
 | Agent 工具 | `tokenhub_list_models`：在会话里按 `all / chat / free-trial / free-available` 筛选并查询 |
+| 额度耗尽自动降级 | 当前模型免费额度耗尽（402 / 免费额度已用尽）且该条回复尚未输出任何内容时，自动切换备用模型继续并在回复开头注明；同品牌优先或任意有额度模型两种模式可选，切换后自动刷新额度。默认开启「同品牌优先」，设置页可改或关闭 |
 | 状态广播 | 目录刷新后重建 adapter profile 并发 `llm/models-updated`，模型选择器无需重启即可更新 |
 
 ## 安装

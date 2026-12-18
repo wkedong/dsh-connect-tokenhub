@@ -273,6 +273,24 @@ window.__ModuleLoader__.load({
         ),
 
         h('section', null,
+          h('h3', { style: { margin: '0 0 4px', fontSize: 15 } }, '额度耗尽自动降级'),
+          h('div', { style: { fontSize: 12, opacity: 0.7, marginBottom: 10 } },
+            '当前模型免费额度耗尽（HTTP 402 / 免费额度已用尽）时，在该条回复尚未输出任何内容的前提下自动切换到备用模型继续，回复开头会注明切换。已有输出时不切换，避免前半段和后半段出自不同模型。切换后插件会自动刷新一次账号额度。'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+            [['off', '关闭'], ['same-brand', '同品牌优先'], ['any-free', '任意有额度模型']].map(([key, label]) =>
+              h(Button, {
+                disabled: busy !== '',
+                onClick: () => act('保存降级设置…', '/config', { autoFailover: key }),
+              }, (status?.failover?.mode ?? 'same-brand') === key ? `● ${label}` : label)),
+            status?.failover?.lastSwitch
+              ? h('span', { style: { fontSize: 12, opacity: 0.7 } },
+                `上次切换：${status.failover.lastSwitch.from} → ${status.failover.lastSwitch.to}（${formatTime(status.failover.lastSwitch.atMs)}）`)
+              : null),
+          h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: 8 } },
+            '「同品牌优先」会先挑同厂商的免费模型（如 Hy4 耗尽切 Hy4 系列），没有再跨品牌；配置腾讯云凭据后优先选账号额度仍有剩余的模型，没有额度数据时按目录盲切。'),
+        ),
+
+        h('section', null,
           h('h3', { style: { margin: '0 0 10px', fontSize: 15 } }, '模型与免费额度'),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
             [['all', `全部在线 ${counts.online ?? 0}`], ['chat', `对话模型 ${counts.chatOnline ?? 0}`], ['free-trial', `有免费体验 ${counts.freeTrialOnline ?? 0}`], ['free-available', `账号额度可用 ${counts.freeQuotaAvailable ?? 0}`]].map(([key, label]) =>
