@@ -83,6 +83,9 @@ export const Config = z.object({
   autoFailover: z.union([z.const('off'), z.const('same-brand'), z.const('any-free')]).volatile()
     .default('same-brand')
     .description('免费额度耗尽时的自动降级：off = 直接报错；same-brand（默认）= 优先切换同品牌且账号免费额度仍有剩余的在线模型；any-free = 任意有额度的在线模型。仅在该条回复尚未输出任何内容时触发，切换会在回复开头注明。改动立即生效。'),
+  sidebarPanel: z.boolean().volatile()
+    .default(false)
+    .description('在左侧栏面板列表显示 TokenHub 入口（一个导航行 + 一个全屏页面）。默认关闭：该行占用侧边栏的全局面板席位。'),
 });
 
 function normalizeSecret(input) {
@@ -520,6 +523,7 @@ export function apply(ctx, config) {
         mode: currentFailoverMode(),
         lastSwitch: state.lastFailover,
       },
+      sidebarPanelEnabled: unwrapConfig(config?.sidebarPanel, false) === true,
       probe: {
         atMs: probeState.atMs,
         running: probeState.running,
@@ -590,15 +594,26 @@ export function apply(ctx, config) {
 
     route('POST', '/config', async (req, res) => {
       const body = await readJsonBody(req);
-      if (!FAILOVER_MODES.includes(body.autoFailover)) {
+      if (body.autoFailover !== undefined && !FAILOVER_MODES.includes(body.autoFailover)) {
         return sendJson(res, 400, { ok: false, error: `autoFailover 取值必须是 ${FAILOVER_MODES.join(' / ')}` });
+      }
+      if (body.sidebarPanel !== undefined && typeof body.sidebarPanel !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'sidebarPanel 必须是布尔值' });
+      }
+      if (body.autoFailover === undefined && body.sidebarPanel === undefined) {
+        return sendJson(res, 400, { ok: false, error: '没有要保存的字段' });
       }
       const entry = ctx.fiber?.entry;
       const editor = ctx.get('configEditor');
       if (entry === undefined || editor === undefined) {
         return sendJson(res, 500, { ok: false, error: '当前部署无法保存插件配置（缺少 configEditor）' });
       }
-      await editor.edit(entry, (current) => ({ ...current, autoFailover: body.autoFailover }));
+      await editor.edit(entry, (current) => {
+        const next = { ...current };
+        if (body.autoFailover !== undefined) next.autoFailover = body.autoFailover;
+        if (body.sidebarPanel !== undefined) next.sidebarPanel = body.sidebarPanel;
+        return next;
+      });
       sendJson(res, 200, await buildStatus());
     });
 

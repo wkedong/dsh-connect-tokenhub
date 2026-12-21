@@ -297,6 +297,22 @@ window.__ModuleLoader__.load({
         ),
 
         h('section', null,
+          h('h3', { style: { margin: '0 0 10px', fontSize: 15 } }, '侧边栏面板'),
+          h('div', { style: { fontSize: 12, opacity: 0.7, marginBottom: 10 } },
+            '开启后左侧栏面板列表会出现「TokenHub」入口，点开是一个全屏页面（与设置页内容相同，带返回按钮）。默认关闭：该入口占用侧边栏的全局面板席位。'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+            [['on', '显示'], ['off', '隐藏']].map(([key, label]) =>
+              h(Button, {
+                disabled: busy !== '',
+                onClick: async () => {
+                  const next = await act('更新侧边栏面板…', '/config', { sidebarPanel: key === 'on' });
+                  if (next?.ok !== false) panelWantedStore.set(next?.sidebarPanelEnabled === true);
+                },
+              }, (status?.sidebarPanelEnabled === true ? 'on' : 'off') === key ? `● ${label}` : label)),
+          ),
+        ),
+
+        h('section', null,
           h('h3', { style: { margin: '0 0 10px', fontSize: 15 } }, '模型与免费额度'),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
             [['all', `全部在线 ${counts.online ?? 0}`], ['chat', `对话模型 ${counts.chatOnline ?? 0}`], ['free-trial', `有免费体验 ${counts.freeTrialOnline ?? 0}`], ['free-available', `实测可用 ${counts.usableChat ?? 0}`]].map(([key, label]) =>
@@ -382,11 +398,89 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * 侧边栏面板（opt-in）：`main` 键控页面 + `sidebar.panellist` 导航行。
+     *
+     * 参照 dsh-connect-workbuddy 的同一模式：导航行由槽位的 ENTRY 元数据渲染
+     * （label 来自 options.label、图标是行组件），组件返回 null 不会隐藏行，所以
+     * 行必须随开关注册/注销；页面则常驻注册，与开关解耦。
+     */
+    const PANEL_ID = 'dsh-connect-tokenhub';
+
+    /** 模块级开关 store：卡片在写盘成功后更新这里，apply 里的注册控制器订阅它。 */
+    const panelWantedStore = (() => {
+      const listeners = new Set();
+      let wanted = false;
+      return {
+        get: () => wanted,
+        set(next) {
+          if (wanted === next) return;
+          wanted = next === true;
+          for (const listener of [...listeners]) { try { listener(); } catch { /* 单个监听器失败不影响其余 */ } }
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      };
+    })();
+
+    /** apply 收到的 ctx，供组件回调（如返回会话）软探测宿主服务。 */
+    let clientCtx = null;
+
+    /** 把中间栏交回会话（宿主没有 layout 服务时静默跳过）。 */
+    const backToConversation = () => {
+      try {
+        const layout = clientCtx?.get?.('layout');
+        if (layout !== undefined && typeof layout.selectPanel === 'function') layout.selectPanel(null);
+      } catch { /* 无 layout 服务的宿主不提供返回按钮行为 */ }
+    };
+
+    /** 全屏页面：返回行 + 设置卡片本体。 */
+    function PanelPage(props) {
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 4px' } },
+        typeof props?.backToConversation === 'function'
+          ? h('div', null,
+            h('button', {
+              onClick: () => props.backToConversation(),
+              style: {
+                padding: '5px 14px', fontSize: 13, borderRadius: 8, cursor: 'pointer',
+                border: '1px solid var(--dsh-c-border, rgba(127,127,127,.35))',
+                background: 'transparent', color: 'inherit',
+              },
+            }, '← 返回会话'))
+          : null,
+        h(TokenHubCard, null),
+      );
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
+        clientCtx = ctx;
         try {
           const disposers = [];
+          /**
+           * 侧栏面板的「活的」注册，独立于其余槽位：只有它们随开关注来关去，
+           * 翻开关时不应把设置卡、模型页等一起拆掉重建。
+           */
+          let panelDisposers = [];
+          const syncPanelRegistration = () => {
+            for (const dispose of panelDisposers) { try { dispose(); } catch { /* 已释放 */ } }
+            panelDisposers = [];
+            if (panelWantedStore.get() !== true) return;
+            try {
+              panelDisposers.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+                name: 'sidebar.panellist',
+                id: PANEL_ID,
+                order: 8,
+                label: () => 'TokenHub',
+              }, PluginIcon)));
+            } catch (error) {
+              console.error('[dsh-connect-tokenhub] sidebar panel row failed to register (host provider unaffected):', error);
+            }
+          };
+
           disposers.push(ctx.slots.inject('settings.section', () => {
             const inner = [];
             inner.push(ctx.slots.register({
@@ -408,7 +502,47 @@ window.__ModuleLoader__.load({
               for (const dispose of inner) { try { dispose(); } catch { /* 已释放 */ } }
             };
           }));
+
+          // 全屏页面（main 键控槽位）常驻注册，与侧栏开关无关。
+          try {
+            disposers.push(ctx.slots.inject('main', () => ctx.slots.register({
+              name: 'main',
+              key: PANEL_ID,
+              inject: () => ({ backToConversation }),
+            }, PanelPage)));
+          } catch (error) {
+            console.error('[dsh-connect-tokenhub] full page failed to register (host provider unaffected):', error);
+          }
+
+          // 开关变化 → 重注册侧栏行；监听器本身也要随插件卸载。
+          try {
+            disposers.push(ctx.effect(() => panelWantedStore.subscribe(syncPanelRegistration)));
+          } catch (error) {
+            console.error('[dsh-connect-tokenhub] panel switch subscription failed:', error);
+          }
+          syncPanelRegistration();
+
+          // 宿主是开关状态的权威：定期从 /status 播种（首次 + 每 30 秒），
+          // 覆盖页面刷新、另一处改配置等场景。失败按「关」处理，不报错。
+          const seedFromHost = async () => {
+            try {
+              const response = await fetch(apiUrl('/status'), { headers: { Accept: 'application/json' } });
+              if (!response.ok) return;
+              const payload = await response.json();
+              panelWantedStore.set(payload?.sidebarPanelEnabled === true);
+            } catch { /* 宿主不可达时保持现状 */ }
+          };
+          void seedFromHost();
+          const timer = setInterval(() => { void seedFromHost(); }, 30_000);
+          try {
+            disposers.push(ctx.effect(() => () => clearInterval(timer)));
+          } catch {
+            // 无 effect 服务的宿主：定时器随页面生命周期存在，不额外处理。
+          }
+
           return () => {
+            for (const dispose of panelDisposers) { try { dispose(); } catch { /* 已释放 */ } }
+            panelDisposers = [];
             for (const dispose of disposers) { try { dispose(); } catch { /* 已释放 */ } }
           };
         } catch (error) {
