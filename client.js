@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
         );
       };
 
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 18, padding: '4px 2px 24px', maxWidth: 980 } },
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 18, padding: '4px 2px 24px', maxWidth: 980, margin: '0 auto' } },
         error ? h('div', { style: { padding: '8px 12px', borderRadius: 8, fontSize: 13, background: 'rgba(214,69,69,.12)', color: '#c0392b' } }, error) : null,
 
         h('section', null,
@@ -436,11 +436,11 @@ window.__ModuleLoader__.load({
       } catch { /* 无 layout 服务的宿主不提供返回按钮行为 */ }
     };
 
-    /** 全屏页面：返回行 + 设置卡片本体。 */
+    /** 全屏页面：返回行 + 设置卡片本体（卡片水平居中，返回按钮留在左上）。 */
     function PanelPage(props) {
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 4px' } },
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 4px', alignItems: 'center' } },
         typeof props?.backToConversation === 'function'
-          ? h('div', null,
+          ? h('div', { style: { alignSelf: 'flex-start' } },
             h('button', {
               onClick: () => props.backToConversation(),
               style: {
@@ -450,7 +450,7 @@ window.__ModuleLoader__.load({
               },
             }, '← 返回会话'))
           : null,
-        h(TokenHubCard, null),
+        h('div', { style: { width: '100%', maxWidth: 980 } }, h(TokenHubCard, null)),
       );
     }
 
